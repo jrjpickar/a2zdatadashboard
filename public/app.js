@@ -1,10 +1,10 @@
 import * as M from './metrics.js';
-import { barChart, barCell, attachTooltips, esc } from './charts.js';
+import { barChart, lineChart, barCell, attachTooltips, esc } from './charts.js';
 
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = 'a2z-kpi-token';
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} }, del(k) { try { localStorage.removeItem(k); } catch {} } };
-const state = { overrides: {}, snap: null, viewer: null, status: null, etag: '', period: store.get('kpi-period') || 'mtd', rep: store.get('kpi-rep') || '', tab: store.get('kpi-tab') || 'overview', queueKind: 'all', workflow: '', workflowStage: '', refreshing: false, layout: { containers: {}, hidden: {}, labels: {}, spans: {} }, customize: false };
+const state = { snap: null, viewer: null, status: null, etag: '', period: store.get('kpi-period') || 'mtd', rep: store.get('kpi-rep') || '', tab: store.get('kpi-tab') || 'overview', workflow: '', workflowStage: '', refreshing: false, layout: { containers: {}, hidden: {}, labels: {}, spans: {} }, customize: false };
 
 // ---------- formatting ----------
 const nf0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -15,7 +15,6 @@ const int = v => (v == null ? '—' : nf0.format(v));
 const pct = v => (v == null ? '—' : nf0.format(v * 100) + '%');
 const dec = v => (v == null ? '—' : nf1.format(v));
 function mins(m) { if (m == null) return '—'; if (m < 1) return '<1m'; if (m < 60) return Math.round(m) + 'm'; const h = Math.floor(m / 60), r = Math.round(m % 60); return h < 48 ? `${h}h${r ? ' ' + r + 'm' : ''}` : `${nf1.format(m / 60 / 24)}d`; }
-function busAge(m) { const day = state.idx ? M.businessDayMinutes(state.idx.settings) : 600; return m == null ? '—' : m < day ? mins(m) + ' bus.' : `${nf1.format(m / day)} bus. days`; }
 const phone = p => { const d = String(p || '').replace(/\D/g, ''); return d.length === 11 && d[0] === '1' ? `(${d.slice(1, 4)}) ${d.slice(4, 7)}-${d.slice(7)}` : p || ''; };
 const ago = iso => { if (!iso) return 'never'; const m = (Date.now() - Date.parse(iso)) / 60000; return m < 1 ? 'just now' : m < 60 ? Math.round(m) + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
 const shortDate = d => { if (!d) return ''; const [y, m, dd] = d.slice(0, 10).split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd, 12)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(y !== new Date().getFullYear() ? { year: 'numeric' } : {}), timeZone: 'UTC' }); };
@@ -86,115 +85,80 @@ function revenueUserTable(r) {
   ], r.byUser, { empty: 'No won or pending jobs for this period.' });
 }
 
+// ---------- trend charts (last 12 weeks / months, not the period picker) ----------
+const moneyAxis = (v, axis) => axis ? moneyShort(v) : money(v);
+const weekTip = w => 'Week of ' + shortDate(w);
+const SERVICE_SERIES = [{ key: 'Demo', label: 'Demo' }, { key: 'Labor', label: 'Labor' }, { key: 'Containers', label: 'Containers' }];
+const trendCharts = {
+  leadsByWeek: t => barChart(t.weekly.map(w => ({ label: w.week, tip: weekTip(w.week), Demo: w.Demo, Labor: w.Labor, Containers: w.Containers })), { series: SERVICE_SERIES, format: v => int(v), labelFormat: shortDate }),
+  revenue: t => lineChart(t.monthly.map(m => ({ label: m.month, completed: m.completedValue, won: m.wonValue, sent: m.sentValue })), { series: [{ key: 'completed', label: 'Job Completed' }, { key: 'won', label: 'Won' }, { key: 'sent', label: 'Proposals sent' }], format: moneyAxis, labelFormat: monthLabel }),
+  response: t => lineChart(t.weekly.map(w => ({ label: w.week, tip: weekTip(w.week), v: w.medianResponse })), { series: [{ key: 'v', label: 'Median first response' }], format: v => mins(v), labelFormat: shortDate }),
+  sentByWeek: t => barChart(t.weekly.map(w => ({ label: w.week, tip: `${weekTip(w.week)} · ${money(w.sentValue)}`, value: w.sent })), { format: v => int(v), labelFormat: shortDate }),
+  wonLost: t => barChart(t.monthly.map(m => ({ label: m.month, won: m.won, lost: m.lost })), { series: [{ key: 'won', label: 'Won', color: 'var(--s2)' }, { key: 'lost', label: 'Lost', color: 'var(--crit)' }], stacked: false, format: v => int(v), labelFormat: monthLabel }),
+  winRate: t => lineChart(t.monthly.map(m => ({ label: m.month, v: m.winRate == null ? null : Math.round(m.winRate * 100) })), { series: [{ key: 'v', label: 'Win rate' }], format: v => nf0.format(v) + '%', labelFormat: monthLabel, maxCap: 100 }),
+  crewDays: t => lineChart(t.weekly.map(w => ({ label: w.week, tip: weekTip(w.week), v: w.crewDays })), { series: [{ key: 'v', label: 'Crew-days' }], format: v => int(v), labelFormat: shortDate })
+};
+
 function renderOverview() {
-  const o = opts(), ov = M.overview(state.snap, o), e = M.estimatesSection(state.snap, o), l = M.leadsSection(state.snap, o), q = M.actionQueue(state.snap, { ...o, overrides: state.overrides }), c = M.containersSection(state.snap, o);
+  const o = opts(), ov = M.overview(state.snap, o), e = M.estimatesSection(state.snap, o), l = M.leadsSection(state.snap, o), t = M.trendsSection(state.snap, o);
   const r = M.revenueSection(state.snap, o);
-  const overdue = q.filter(i => i.overdue).length;
   const who = state.rep ? esc(userName(state.rep)) : 'All users';
   return `<div class="kpis">
-    ${kpi('Needs attention', int(q.length), overdue ? `${int(overdue)} overdue` : 'Action queue, now', q.length ? (overdue ? 'crit' : 'warn') : 'good')}
-    ${kpi('New leads', int(ov.leads), `${int(l.response.awaiting)} still waiting for a reply`, l.response.awaiting ? 'warn' : '')}
-    ${kpi('Median first response', mins(ov.medianResponse), `${pct(l.response.within60)} within 1 h`, ov.medianResponse > 240 ? 'warn' : '')}
-    ${kpi('Estimates sent', int(ov.estimatesSent), e.turnaround.missed ? `${int(e.turnaround.missed)} overdue · ${money(e.sentValue)}` : money(e.sentValue), e.turnaround.missed ? 'warn' : '')}
-    ${kpi('Win rate', pct(ov.winRate), `By dollars: ${pct(e.winRateValue)}`)}
-    ${kpi('Revenue booked', money(ov.revenue), `${int(ov.jobsWon)} jobs won`)}
-    ${kpi('Open pipeline', money(e.openValue), 'All open job opportunities')}
-    ${kpi('Crew utilization', pct(ov.crewUtil), `${int(ov.crewBooked)} of ${int(ov.crewAvailable)} crew-days booked`)}
-  </div>
-  <div class="kpis">
-    ${kpi('Won revenue', money(r.wonValue), `${int(r.wonCount)} jobs in Job Completed this period · ${who}`, 'good')}
-    ${kpi('Pending revenue', money(r.pendingValue), `${int(r.pendingCount)} jobs Accepted or Work In Progress now · ${who}`)}
-    ${kpi('Won + pending', money(r.wonValue + r.pendingValue), 'All pipelines incl. change orders')}
+    ${kpi('New leads', int(ov.leads), 'Requests created in this period')}
+    ${kpi('Median first response', mins(ov.medianResponse), `${pct(l.response.within60)} within 1 h`)}
+    ${kpi('Estimates sent', int(ov.estimatesSent), money(e.sentValue))}
+    ${kpi('Won revenue', money(r.wonValue), `${int(r.wonCount)} jobs completed · ${who}`, 'good')}
+    ${kpi('Pending revenue', money(r.pendingValue), `${int(r.pendingCount)} jobs accepted or in progress · ${who}`)}
   </div>
   <div class="grid">
     ${card(7, 'Won and pending revenue by pipeline', 'Won = Job Completed (Change Orders: Completed) in this period. Pending = Accepted or Work In Progress right now. Hover pending for the stage split.', revenuePipelineTable(r), r.noPendingStage ? 'No Accepted / Work In Progress stage found. Set PENDING_STAGE_NAMES if the stages were renamed.' : '')}
     ${card(5, 'Won and pending revenue by user', 'Opportunity owner (else the contact owner). Click a name to filter the dashboard to that user.', revenueUserTable(r))}
-    ${card(7, 'Action queue', 'Needs attention now (not filtered by period)', queueList(q.slice(0, 8)), q.length > 8 ? `${q.length - 8} more on the Leads tab.` : '')}
-    ${card(5, 'New leads by day', '', barChart(l.daily.slice(-45).map(d => ({ label: d.date, value: d.count })), { format: v => int(v), labelFormat: shortDate }))}
-    ${card(6, 'Win rate by service', 'Jobs won or lost in this period', winTable(e.byService, 'Service'))}
-    ${card(6, 'Containers out by size', `${int(c.pastDue.length)} pickups past due (over ${c.rentalDays} days)`, containerSizeTable(c))}
+    ${card(8, 'Revenue trend', 'Last 12 months', trendCharts.revenue(t))}
+    ${card(4, 'Leads by week', 'Last 12 weeks, by service line', trendCharts.leadsByWeek(t))}
   </div>`;
 }
 
-function queueList(items, { edit = false } = {}) {
-  if (!items.length) return '<div class="empty">Nothing here. Nice.</div>';
-  const admin = edit && state.viewer?.owner;
-  const today = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-  return items.map(i => {
-    let status = '';
-    if (i.override) status = `<div class="what">${i.override.action === 'snooze' ? `Snoozed until ${esc(shortDate(i.override.until))}` : i.override.action === 'done' ? 'Marked done' : 'Dismissed'} by ${esc(i.override.by)} · ${esc(when(i.override.at))}</div>`;
-    if (i.readAt) status = `<div class="what">Read in GHL (conversation opened) · last message ${esc(when(i.readAt))}</div>`;
-    if (i.snoozeEnded) status = `<div class="what">Snooze ended ${esc(shortDate(i.snoozeEnded))}</div>`;
-    const data = `data-qkey="${esc(i.key)}" data-qbase="${esc(i.lastEventAt || '')}" data-qlabel="${esc(i.label + ': ' + i.name)}"`;
-    const controls = !admin ? '' : i.override
-      ? `<div class="q-actions"><button class="btn" type="button" data-qact="restore" ${data}>Restore</button></div>`
-      : i.readAt ? '' : `<div class="q-actions"><button class="btn" type="button" data-qact="done" ${data}>Done</button><button class="btn" type="button" data-qact="dismiss" ${data}>Dismiss</button><label class="q-snooze">Snooze<input type="date" min="${today}" data-qact="snooze" ${data}></label></div>`;
-    return `<div class="queue-item">${pill(i.label.split(' (')[0].split(',')[0], i.kind === 'missed-call' || i.kind === 'no-reply' ? 'crit' : 'warn')}
-    <div><div>${link(i.link, i.kind === 'missed-call' && !i.contactId ? phone(i.name) : i.name)}${i.value ? ` · ${money(i.value)}` : ''}</div><div class="what">${esc(i.label)}${i.service ? ' · ' + esc(i.service) : ''}${i.owner ? ' · ' + esc(userName(i.owner)) : ''}</div>${status}${controls}</div>
-    <div class="age">${i.kind === 'no-reply' || i.kind === 'estimate-overdue' ? busAge(i.ageMin) : mins(i.ageMin)}</div></div>`;
-  }).join('');
-}
-async function queueAction(el, action, until) {
-  try { state.overrides = await api('/api/queue', { method: 'POST', body: JSON.stringify({ key: el.dataset.qkey, action, until, baseline: el.dataset.qbase, label: el.dataset.qlabel }) }); render(); }
-  catch (e) { alertBanner(e.message); }
-}
-document.addEventListener('click', e => { const b = e.target.closest('button[data-qact]'); if (b) queueAction(b, b.dataset.qact); });
 document.addEventListener('click', e => { const b = e.target.closest('button[data-rep]'); if (!b || state.customize) return; state.rep = b.dataset.rep === state.rep ? '' : b.dataset.rep; store.set('kpi-rep', state.rep); render(); });
-document.addEventListener('change', e => { const d = e.target.closest('input[data-qact="snooze"]'); if (d && d.value) queueAction(d, 'snooze', `${d.value}T15:00:00Z`); });
-async function loadOverrides() { try { state.overrides = await api('/api/queue'); } catch { state.overrides = state.overrides || {}; } }
 const userName = id => state.snap?.users?.find(u => u.id === id)?.name || '';
 
 function renderLeads() {
-  const o = opts(), l = M.leadsSection(state.snap, o), calls = M.callsSection(state.snap, o), qs = M.queueState(state.snap, { ...o, overrides: state.overrides }), q = qs.active;
-  const kinds = [['all', 'All'], ['missed-call', 'Missed calls'], ['no-reply', 'No reply'], ['estimate-overdue', 'Estimate overdue'], ['no-follow-up', 'No follow-up']];
-  const extra = [['snoozed', 'Snoozed', qs.snoozed], ['closed', 'Done / dismissed', qs.closed], ['read', 'Read in GHL', qs.read]];
-  const shown = state.queueKind === 'all' ? q : extra.find(x => x[0] === state.queueKind)?.[2] || q.filter(i => i.kind === state.queueKind);
+  const o = opts(), l = M.leadsSection(state.snap, o), t = M.trendsSection(state.snap, o);
   return `<div class="kpis">
-    ${kpi('New leads', int(l.total), `${int(l.response.awaiting)} still waiting for a reply`)}
+    ${kpi('New leads', int(l.total), 'Requests created in this period')}
     ${kpi('Median first response', mins(l.response.median), 'Business hours, first human call / text / email')}
-    ${kpi('Answered within 1 hour', pct(l.response.within60), `${int(l.response.eligible60)} leads counted`, l.response.within60 != null && l.response.within60 < 0.5 ? 'warn' : '')}
-    ${kpi('Inbound calls', calls.available ? int(calls.total) : '—', calls.available ? `${int(calls.answered)} answered · ${int(calls.missed)} missed` : 'Twilio not connected')}
-    ${kpi('Answer rate', pct(calls.answerRate), 'Inbound calls picked up', calls.answerRate != null && calls.answerRate < 0.8 ? 'warn' : '')}
-    ${kpi('Missed, not called back', int(calls.notCalledBack), 'No outbound call to that number since', calls.notCalledBack ? 'crit' : 'good')}
+    ${kpi('Answered within 1 hour', pct(l.response.within60), `${int(l.response.eligible60)} leads counted`)}
   </div>
   <div class="grid">
     ${funnelsHtml(o)}
   </div><div style="height:14px"></div>
   <div class="grid">
-    ${card(12, 'Action queue', `Leads with no reply, estimates overdue, proposals with no follow-up, missed calls not called back. ${state.viewer?.owner ? 'Done, Dismiss and Snooze hold until something new happens on that lead in GHL. ' : ''}Conversations opened (read) in GHL drop out on the next sync.`,
-      `<div class="chips" id="queueChips">${kinds.map(([k, t]) => `<button type="button" data-kind="${k}" aria-pressed="${state.queueKind === k}">${t} (${k === 'all' ? q.length : q.filter(i => i.kind === k).length})</button>`).join('')}<span style="width:10px"></span>${extra.map(([k, t, l]) => `<button type="button" data-kind="${k}" aria-pressed="${state.queueKind === k}">${t} (${l.length})</button>`).join('')}</div>${queueList(shown.slice(0, 60), { edit: true })}`, shown.length > 60 ? `Showing 60 of ${shown.length}.` : '')}
     ${card(4, 'Leads by source', 'Repeat = they had a won job before', countTable(l.bySource))}
-    ${card(4, 'Leads by service line', '', countTable(l.byService, { label: 'Service', valueCol: true }))}
     ${card(4, 'Leads by customer type', 'GHL contact type', countTable(l.byType, { label: 'Type' }))}
+    ${card(4, 'First response time by week', 'Median, business hours, last 12 weeks', trendCharts.response(t))}
     ${card(6, 'New leads by day', '', barChart(l.daily.slice(-62).map(d => ({ label: d.date, value: d.count })), { format: v => int(v), labelFormat: shortDate }))}
-    ${card(6, 'Missed calls', 'Newest first', table([
-      { label: 'When', get: r => when(r.at) }, { label: 'Caller', html: r => r.contact ? link(state.idx.contactLink(r.contact.id), r.contact.name) : esc(phone(r.from)) },
-      { label: 'Called back', html: r => r.calledBackAt ? `${esc(when(r.calledBackAt))} <span class="pill good">${mins((Date.parse(r.calledBackAt) - Date.parse(r.at)) / 60000)}</span>` : pill('Not yet', 'crit') }
-    ], calls.missedList, { scroll: true, empty: 'No missed calls in this period.' }))}
-    ${card(12, 'Raw lead sources', 'Exactly as GHL has them', countTable(l.byRawSource))}
+    ${card(6, 'Leads by week', 'Last 12 weeks, by service line', trendCharts.leadsByWeek(t))}
   </div>`;
 }
 
 function renderEstimates() {
-  const o = opts(), e = M.estimatesSection(state.snap, o);
+  const o = opts(), e = M.estimatesSection(state.snap, o), t = M.trendsSection(state.snap, o);
   const maxStage = Math.max(0, ...e.byStage.map(s => s.value));
   return `<div class="kpis">
     ${kpi('Estimates sent', int(e.sent), money(e.sentValue))}
-    ${kpi(`Sent within ${e.turnaround.days} business days`, pct(e.turnaround.withinDay), `Of opportunities created this period: ${int(e.turnaround.sent)} sent · ${int(e.turnaround.missed)} overdue · ${int(e.turnaround.pending)} still inside the window`, e.turnaround.withinDay != null && e.turnaround.withinDay < 0.8 ? 'warn' : '')}
-    ${kpi('Median turnaround', mins(e.turnaround.median), 'Business hours, opportunity created to proposal sent')}
+    ${kpi(`Sent within ${e.turnaround.days} business days`, pct(e.turnaround.withinDay), `Of opportunities created this period: ${int(e.turnaround.sent)} sent · ${int(e.turnaround.pending)} still inside the window`)}
     ${kpi('Win rate', pct(e.winRate), `${int(e.won + e.changeOrdersWon)} won · ${int(e.lostCount)} lost`)}
-    ${kpi('Win rate by dollars', pct(e.winRateValue), 'Won value ÷ decided value')}
     ${kpi('Revenue booked', money(e.revenue), 'Incl. change orders')}
     ${kpi('Open pipeline', money(e.openValue), 'All open job opportunities')}
-    ${kpi('Lost', int(e.lostCount), e.lostReasons[0] ? `Top reason: ${esc(e.lostReasons[0].key)}` : '')}
   </div>
   <div class="grid">
+    ${card(4, 'Estimates sent per week', 'Last 12 weeks. Hover for value.', trendCharts.sentByWeek(t))}
+    ${card(4, 'Won and lost by month', 'Last 12 months', trendCharts.wonLost(t))}
+    ${card(4, 'Win rate by month', 'Last 12 months', trendCharts.winRate(t))}
     ${card(4, 'Win rate by service', '', winTable(e.byService, 'Service'))}
     ${card(4, 'Win rate by customer type', '', winTable(e.byType, 'Type'))}
     ${card(4, 'Average job value', 'Jobs won in this period', table([{ label: 'Service', get: r => r.key }, { label: 'Won', num: true, get: r => int(r.count) }, { label: 'Average', num: true, get: r => money(r.avg) }, { label: 'Total', num: true, get: r => money(r.value) }], e.avgByService))}
     ${card(8, 'Open pipeline by stage', 'Current, not filtered by period', table([{ label: 'Pipeline', get: r => r.pipeline }, { label: 'Stage', get: r => r.name }, { label: 'Open', num: true, get: r => int(r.count) }, { label: 'Value', html: r => barCell(r.value, maxStage, money(r.value)) }], e.byStage, { scroll: true }))}
-    ${card(5, 'How long proposals have been waiting', 'Open opportunities sitting in Proposal Sent / Change Order Sent', barChart(e.aging.map(a => ({ label: a.key, value: a.count, tip: `${a.key} · ${money(a.value)}` })), { format: v => int(v) }))}
-    ${card(7, 'Waiting longest', '', table([{ label: 'Customer', html: r => link(r.link, r.name) }, { label: 'Service', get: r => state.idx.serviceName(r.o.pipelineId) }, { label: 'Value', num: true, get: r => money(r.o.value) }, { label: 'Days waiting', num: true, get: r => dec(r.days) }], e.waiting, { scroll: true, empty: 'No proposals waiting.' }))}
+    ${card(4, 'How long proposals have been waiting', 'Open opportunities sitting in Proposal Sent / Change Order Sent', barChart(e.aging.map(a => ({ label: a.key, value: a.count, tip: `${a.key} · ${money(a.value)}` })), { format: v => int(v) }))}
     ${card(12, 'Lost reasons', 'Jobs marked lost in this period', table([{ label: 'Reason', get: r => r.key }, { label: 'Lost', html: r => barCell(r.count, Math.max(...e.lostReasons.map(x => x.count)), int(r.count)) }, { label: 'Value', num: true, get: r => money(r.value) }], e.lostReasons, { empty: 'Nothing lost in this period.' }))}
   </div>`;
 }
@@ -216,7 +180,6 @@ function renderWork() {
     ${kpi('Backlog', j.backlogWeeks == null ? '—' : dec(j.backlogWeeks) + ' weeks', backlogSub)}
     ${kpi('Open jobs', int(j.openJobs), j.staleCount ? `${int(j.staleCount)} more look stale (${money(j.staleValue)}), not counted` : 'On the dispatch board, active in the last 60 days')}
     ${kpi('Containers out now', int(c.out), c.fleet ? `${int(Math.max(0, c.fleet - c.out))} in the yard` : 'Set fleet size in Settings')}
-    ${kpi('Container utilization', pct(c.utilization), c.fleet ? `Out ÷ ${int(c.fleet)} owned` : 'Needs fleet size')}
     ${kpi('Pickups past due', int(c.pastDue.length), `Out more than ${c.rentalDays} days`, c.pastDue.length ? 'warn' : 'good')}
   </div>
   <div class="grid">
@@ -227,32 +190,27 @@ function renderWork() {
     ${card(12, 'Trucks', 'Logistics runs with a vehicle on them', table([{ label: 'Truck', get: r => r.name }, { label: 'Days used', num: true, get: r => int(r.days) }, { label: 'Loads', html: r => barCell(r.loads, maxLoads, dec(r.loads)) }, { label: 'Loads / day', num: true, get: r => dec(r.loadsPerDay) }], j.trucks, { empty: 'No truck runs in this period.' }), 'Grading and demo haul-offs only count when they are run as logistics moves with a truck assigned.')}
     ${card(8, 'Container runs per week', 'Last 12 weeks', barChart(c.weeks.map(w => ({ label: w.week, tip: 'Week of ' + shortDate(w.week), drops: w.drops, pickups: w.pickups, swaps: w.swaps, dumps: w.dumps })), { series: [{ key: 'drops', label: 'Drops' }, { key: 'pickups', label: 'Pickups' }, { key: 'swaps', label: 'Swaps' }, { key: 'dumps', label: 'Dump & return' }], format: v => int(v), labelFormat: shortDate }))}
     ${card(4, 'Containers out by size', 'Counts containers, not yards', containerSizeTable(c))}
-    ${card(6, 'Pickups past due', `Out more than ${c.rentalDays} days`, table([{ label: 'Customer', get: r => r.client || r.key }, { label: 'Where', get: r => r.address }, { label: 'Size', get: r => r.size }, { label: 'Out since', get: r => shortDate(r.out) }, { label: 'Days', num: true, get: r => int(r.age) }], c.pastDue, { scroll: true, empty: 'Nothing past due.' }))}
-    ${card(6, 'All containers out', '', table([{ label: 'Customer', get: r => r.client || r.key }, { label: 'Size', get: r => r.size }, { label: 'Out since', get: r => shortDate(r.out) }, { label: 'Days', num: true, get: r => int(r.age) }], c.openRentals, { scroll: true, empty: 'No containers out.' }))}
+    ${card(12, 'Pickups past due', `Out more than ${c.rentalDays} days`, table([{ label: 'Customer', get: r => r.client || r.key }, { label: 'Where', get: r => r.address }, { label: 'Size', get: r => r.size }, { label: 'Out since', get: r => shortDate(r.out) }, { label: 'Days', num: true, get: r => int(r.age) }], c.pastDue, { scroll: true, empty: 'Nothing past due.' }))}
   </div>`;
 }
 
 function renderLabor() {
-  const o = opts(), c = M.crewsSection(state.snap, o), h = M.hiringSection(state.snap, o);
+  const o = opts(), c = M.crewsSection(state.snap, o), h = M.hiringSection(state.snap, o), t = M.trendsSection(state.snap, o);
   return `<div class="kpis">
-    ${kpi('Crew utilization', pct(c.utilization), `${int(c.booked)} of ${int(c.available)} crew-days booked`)}
     ${kpi('Crew-days booked', int(c.booked), 'Worker × day on a job')}
     ${kpi('Active laborers', int(c.activeLaborers), 'Temperature warm, hot or VIP')}
-    ${kpi('Repeat-customer rate', pct(c.repeatRate), `${int(c.repeatCustomers)} of ${int(c.customers)} customers who booked`)}
     ${kpi('Applicants', int(h.applicants), 'New in the hiring pipeline')}
     ${kpi('Hire rate', pct(h.hireRate), `${int(h.hiredFromApplicants)} of this period's applicants are warm / hot / VIP`)}
     ${kpi('Labor pool', int(h.pool), `${int(h.active)} active · ${int(h.dormant)} dormant`)}
     ${kpi('Active and booked (30 days)', int(h.booked30), `${int(h.active - h.booked30)} active not booked`, h.active - h.booked30 ? 'warn' : '')}
   </div>
   <div class="grid">
-    ${card(6, 'Next 14 days', 'Crew-days on the board vs. active laborers', barChart(c.ahead.map(d => ({ label: d.date, booked: d.booked, available: d.available })), { series: [{ key: 'booked', label: 'Booked' }, { key: 'available', label: 'Available' }], stacked: false, format: v => int(v), labelFormat: shortDate }))}
-    ${card(6, 'Applicants and hires by month', 'Last 12 months', barChart(h.monthly.map(m => ({ label: m.month, applicants: m.applicants, hires: m.hires })), { series: [{ key: 'applicants', label: 'Applicants' }, { key: 'hires', label: 'Hires' }], stacked: false, format: v => int(v), labelFormat: monthLabel }), h.baselineHires ? `${int(h.baselineHires)} laborers were already warm / hot / VIP when tracking started; they count in the pool but have no hire date.` : '')}
+    ${card(4, 'Crew-days per week', 'Worker × day on a job, last 12 weeks', trendCharts.crewDays(t))}
+    ${card(4, 'Next 14 days', 'Crew-days on the board vs. active laborers', barChart(c.ahead.map(d => ({ label: d.date, booked: d.booked, available: d.available })), { series: [{ key: 'booked', label: 'Booked' }, { key: 'available', label: 'Available' }], stacked: false, format: v => int(v), labelFormat: shortDate }))}
+    ${card(4, 'Applicants and hires by month', 'Last 12 months', barChart(h.monthly.map(m => ({ label: m.month, applicants: m.applicants, hires: m.hires })), { series: [{ key: 'applicants', label: 'Applicants' }, { key: 'hires', label: 'Hires' }], stacked: false, format: v => int(v), labelFormat: monthLabel }), h.baselineHires ? `${int(h.baselineHires)} laborers were already warm / hot / VIP when tracking started; they count in the pool but have no hire date.` : '')}
     ${card(4, 'Labor pool by temperature', '', table([{ label: 'Temperature', get: r => r.key }, { label: 'Laborers', html: r => barCell(r.count, h.pool, int(r.count)) }], h.byTemp))}
     ${card(4, 'Open applicants by stage', 'Hiring pipeline, now', table([{ label: 'Stage', get: r => r.key }, { label: 'Open', num: true, get: r => int(r.count) }], h.openByStage, { empty: 'No open applicants.' }))}
     ${card(4, 'Most booked workers', 'Days on a job this period', table([{ label: 'Worker', get: r => r.name }, { label: 'Days', html: r => barCell(r.days, c.topWorkers[0]?.days || 0, int(r.days)) }], c.topWorkers))}
-    ${card(6, 'How labor jobs were booked', 'Labor jobs won this period', table([{ label: 'Booked', get: r => r.k }, { label: 'Jobs', html: r => barCell(r.n, c.laborWon, int(r.n)) }], [{ k: 'On the dispatch board', n: c.boardBooked }, { k: 'Online or directly in GHL', n: c.elsewhere }]), 'Booked on the board = created with Book Job. Everything else in the Labor pipeline counts as online / GHL.')}
-    ${card(6, 'Active but not booked in 30 days', '', table([{ label: 'Laborer', html: r => link(r.link, r.name) }, { label: 'Temp', get: r => M.tempLabel(r.temp) }, { label: 'Last booked', get: r => r.last ? shortDate(r.last) : 'Never' }], h.activeNotBooked, { scroll: true, empty: 'Everyone active was booked.' }))}
-    ${card(4, 'Repeat customers by type', 'Customers with a job won in this period', table([{ label: 'Type', get: r => r.key }, { label: 'Customers', num: true, get: r => int(r.count) }, { label: 'Repeat', num: true, get: r => int(r.repeat) }, { label: 'Rate', num: true, get: r => pct(r.rate) }], c.repeatByType))}
   </div>`;
 }
 
@@ -388,13 +346,12 @@ function renderQuality() {
     ['Inbound calls', 'Twilio calls into A2Z numbers. Answered = the forwarded leg connected (or, with no forwarding, the call lasted the minimum seconds). Called back = any later outbound Twilio call to that number.'],
     ['Estimate sent', 'The opportunity entered Proposal Sent (Change Order Sent for change orders). Stage history is recorded by this dashboard from ' + (dq.history.stageTrackingSince ? shortDate(dq.history.stageTrackingSince) : 'its first sync') + '; earlier proposals use GHL\'s last stage change.'],
     ['Sent within / turnaround', 'Opportunities created in the period: share whose proposal was sent within the business-day target (3 by default, Settings) of the opportunity being created. Still-open ones past the target count as misses; ones still inside it, or closed without a proposal, are left out. Turnaround = business hours from creation to Proposal Sent.'],
-    ['Action queue edits', 'Admins can mark an item Done, Dismiss it or Snooze it to a date. The edit holds until GHL shows something new on that lead or caller (a call, text, email, stage or status change); then the item comes back if it still applies. A conversation opened (read) in GHL also takes its item out of the queue.'],
     ['Won / pending revenue (Overview)', 'Won = Demo, Labor, Containers and Change Orders opportunities in a Job Completed stage (Change Orders: Completed), dated by when they entered it. Pending = opportunities sitting now in Accepted, Work In Progress or Accepted / In Progress (not filtered by period). Lost or abandoned in GHL are skipped. User = opportunity owner, else the contact owner.'],
     ['Jobs won / revenue booked', 'Opportunities marked Won, or sitting in a Job Completed stage, dated by GHL\'s status or stage change. Revenue = their value. Win rate = won ÷ (won + lost) decided in the period.'],
-    ['Lost / dead deals', 'An opportunity marked Lost, or moved to a terminal "dead" stage (Declined, Priced Too Low, Ghosted, …), counts as lost even if GHL still shows it Open — and the stage name becomes the lost reason. Set LOST_STAGE_NAMES to match your stages. These drop out of open pipeline, the action queue and backlog.'],
+    ['Lost / dead deals', 'An opportunity marked Lost, or moved to a terminal "dead" stage (Declined, Priced Too Low, Ghosted, …), counts as lost even if GHL still shows it Open — and the stage name becomes the lost reason. Set LOST_STAGE_NAMES to match your stages. These drop out of open pipeline and backlog.'],
     ['Containers out', 'Container drops minus pickups per customer from the dispatch board\'s runs (Reset day / Complete). Swaps and dump & returns keep the count. Quantity, not yards.'],
-    ['Crew utilization', 'Crew-days on jobs (each worker each day, from Complete EOD Sheet logs plus scheduled days) ÷ active laborers × work days, up to today.'],
     ['Hired / active', 'A laborer whose temperature is warm, hot or VIP. Cold = dormant. Hire date = the first sync that saw them warm or above.'],
+    ['Trend charts', 'Fixed windows, not the period picker: the last 12 weeks (Monday to Sunday, this week so far included) or the last 12 months. Leads, estimates sent, won / lost and revenue follow the rep filter; crew-days are company wide. Revenue trend: Job Completed $ by the month it reached that stage, Won $ by the month it was won, Proposals sent $ by the month it reached Proposal Sent.'],
     ['Money', 'From the Ledger: invoiced = left Draft (invoice date), collected = moved to Paid, owed = Sent + Overdue. Job cost categories and BBSI payroll are cost of revenue.']
   ];
   return `<div class="grid">
@@ -556,9 +513,24 @@ function render() {
   if (state.rep) banners.push(`<div class="banner">Filtered to <b>${esc(userName(state.rep))}</b>: leads, estimates, wins and won / pending revenue only. Containers, jobs, crews and hiring always show the whole company.</div>`);
   $('banners').innerHTML = banners.join('');
   const tab = TABS.find(t => t.id === state.tab) || TABS[0];
-  try { $('view').innerHTML = `<div role="tabpanel">${tab.render()}</div>`; decorateTiles(); }
+  try { $('view').innerHTML = `<div role="tabpanel">${tab.render()}</div>`; decorateTiles(); fitCharts(); }
   catch (e) { console.error(e); $('view').innerHTML = `<div class="banner crit">This tab could not be drawn: ${esc(e.message)}</div>`; }
 }
+
+// Charts draw on a fixed 640-wide canvas; keep axis text readable when a card is narrow.
+function fitCharts() {
+  document.querySelectorAll('#view .chart svg').forEach(svg => {
+    const w = svg.clientWidth; if (!w) return;
+    const size = Math.min(15, 11 * 640 / w);
+    svg.querySelectorAll('.axis').forEach(t => { t.style.fontSize = size + 'px'; });
+    // Hide x labels that would overlap the one before (always keep the first and last).
+    const xl = [...svg.querySelectorAll('.xl')]; xl.forEach(t => { t.style.display = ''; });
+    let lastEnd = -Infinity;
+    xl.forEach((t, i) => { let b; try { b = t.getBBox(); } catch { return; } if (b.x < lastEnd + 4 && i !== xl.length - 1) t.style.display = 'none'; else lastEnd = b.x + b.width; });
+    for (let i = xl.length - 2; i >= 0 && xl.length > 1; i--) { if (xl[i].style.display === 'none') continue; let a, b; try { a = xl[i].getBBox(); b = xl[xl.length - 1].getBBox(); } catch { break; } if (a.x + a.width + 4 > b.x) xl[i].style.display = 'none'; break; }
+  });
+}
+let fitTimer; addEventListener('resize', () => { clearTimeout(fitTimer); fitTimer = setTimeout(fitCharts, 150); });
 
 // ---------- tile customization (senior admins) ----------
 const isSenior = () => state.viewer?.role === 'senior';
@@ -615,6 +587,8 @@ function decorateTiles() {
       if (titleEl) { titleEl.contentEditable = 'false'; titleEl.classList.remove('tt-editable'); }
       if (editing) addTileTools(el, titleEl, hidden);
     });
+    // KPI rows always fill the width: 5 or fewer in one row, otherwise even rows of up to 5.
+    if (kind === 'kpis') { const n = tiles.filter(el => el.style.display !== 'none').length || 1; cont.style.setProperty('--per', Math.ceil(n / Math.ceil(n / 5))); }
   });
   view.querySelector('.cz-bar')?.remove();
   if (editing) view.insertAdjacentHTML('afterbegin', `<div class="cz-bar"><b>Customizing</b> <span class="cz-hint">drag&nbsp;⠿ to move · × to hide · click a title to rename · ‹›/⟷ to resize cards</span><span class="spacer"></span><span id="czStatus" class="cz-status"></span><button type="button" class="btn" data-cz="reset">Reset this tab</button><button type="button" class="btn primary" data-cz="done">Done</button></div>`);
@@ -744,19 +718,17 @@ async function boot() {
     catch (e) { if (e.status === 401 || e.status === 403) { store.del(TOKEN_KEY); await signIn(); continue; } $('signin').hidden = false; $('signinMsg').textContent = 'Could not load the dashboard: ' + e.message; return; }
   }
   $('signin').hidden = true; $('app').hidden = false;
-  await loadOverrides();
   await loadLayout();
   render();
-  setInterval(async () => { if (document.hidden || state.refreshing || state.customize) return; try { await loadOverrides(); await loadLayout(); if (await load() || state.tab === 'leads' || state.tab === 'overview') render(); else $('freshness').textContent = `Updated ${ago(state.snap?.builtAt)}`; } catch {} }, 5 * 60000);
+  setInterval(async () => { if (document.hidden || state.refreshing || state.customize) return; try { await loadLayout(); if (await load()) render(); else $('freshness').textContent = `Updated ${ago(state.snap?.builtAt)}`; } catch {} }, 5 * 60000);
 }
 
 // ---------- events ----------
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-tab],[data-period],[data-kind]');
+  const t = e.target.closest('[data-tab],[data-period]');
   if (!t) return;
   if (t.dataset.tab) { state.tab = t.dataset.tab; store.set('kpi-tab', state.tab); if (t.dataset.tab === 'users') state.access = null; }
   if (t.dataset.period) { state.period = t.dataset.period; store.set('kpi-period', state.period); }
-  if (t.dataset.kind) state.queueKind = t.dataset.kind;
   render();
 });
 $('repSelect').addEventListener('change', e => { state.rep = e.target.value; store.set('kpi-rep', state.rep); render(); });
@@ -780,7 +752,7 @@ $('settingsBtn').addEventListener('click', () => {
   const s = state.snap?.settings || {};
   const fleet = { '10 Yard': 0, '20 Yard': 0, '30 Yard': 0, '40 Yard': 0, ...(s.containerFleet || {}) };
   $('fleetRows').innerHTML = Object.entries(fleet).map(([k, v]) => `<div><label for="fleet-${esc(k)}">${esc(k)}</label><input type="number" min="0" max="10000" id="fleet-${esc(k)}" data-size="${esc(k)}" value="${Number(v) || 0}"></div>`).join('');
-  $('rentalDays').value = s.rentalDays ?? 7; $('followUpDays').value = s.followUpDays ?? 3; $('estimateDays').value = s.estimateDays ?? 3;
+  $('rentalDays').value = s.rentalDays ?? 7; $('estimateDays').value = s.estimateDays ?? 3;
   $('openTime').value = s.businessHours?.open || '07:00'; $('closeTime').value = s.businessHours?.close || '17:00';
   const wd = new Set(s.workdays || [1, 2, 3, 4, 5, 6]);
   $('workdays').innerHTML = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => `<label><input type="checkbox" value="${i}" ${wd.has(i) ? 'checked' : ''}>${d}</label>`).join('');
@@ -788,9 +760,10 @@ $('settingsBtn').addEventListener('click', () => {
   $('settingsDialog').showModal();
 });
 $('settingsSave').addEventListener('click', async () => {
+  const s0 = state.snap?.settings || {};
   const body = {
     containerFleet: Object.fromEntries([...document.querySelectorAll('#fleetRows input')].map(i => [i.dataset.size, Number(i.value) || 0])),
-    rentalDays: Number($('rentalDays').value), followUpDays: Number($('followUpDays').value), estimateDays: Number($('estimateDays').value),
+    rentalDays: Number($('rentalDays').value), followUpDays: s0.followUpDays, estimateDays: Number($('estimateDays').value),
     businessHours: { open: $('openTime').value, close: $('closeTime').value },
     workdays: [...document.querySelectorAll('#workdays input:checked')].map(i => Number(i.value))
   };

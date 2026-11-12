@@ -275,3 +275,21 @@ test('won revenue = Job Completed in period, pending = Accepted / Work In Progre
   assert.deepEqual([u2.wonValue, u2.pendingValue], [500, 4100]); // w3 unassigned falls back to the contact owner u2
   assert.deepEqual(all.byUser.map(x => [x.key, x.wonValue, x.pendingValue]), [['u1', 1000, 5650], ['u2', 500, 4100]]);
 });
+
+test('trends: 12 weeks and 12 months that line up with the period sections', () => {
+  const snap = sampleSnapshot(NOW);
+  const t = M.trendsSection(snap, { rep: '', now: NOW });
+  assert.equal(t.weekly.length, 12); assert.equal(t.monthly.length, 12);
+  assert.equal(t.weekly[11].week, M.mondayOf('2026-10-12'));
+  assert.equal(t.monthly[11].month, '2026-10');
+  for (const w of t.weekly) assert.equal(w.leads, w.Demo + w.Labor + w.Containers);
+  // The current week's leads match the Leads tab for WTD.
+  const wtd = M.leadsSection(snap, { range: M.periodRange('wtd', NOW, TZ), rep: '', now: NOW });
+  assert.equal(t.weekly[11].leads, wtd.total);
+  // This month's won / lost and estimates sent match the Estimates tab for MTD.
+  const mtd = M.estimatesSection(snap, { range: M.periodRange('mtd', NOW, TZ), rep: '', now: NOW });
+  assert.equal(t.monthly[11].won, mtd.won + mtd.changeOrdersWon);
+  assert.equal(t.monthly[11].lost, mtd.lostCount);
+  assert.equal(t.monthly[11].sentValue, mtd.sentValue);
+  for (const m of t.monthly) if (m.won + m.lost) assert.equal(m.winRate, m.won / (m.won + m.lost));
+});

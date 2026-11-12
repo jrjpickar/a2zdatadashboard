@@ -748,6 +748,44 @@ export function revenueSection(snap, { range, rep }) {
   };
 }
 
+// ---------- trends (fixed windows, not the period picker) ----------
+// Last 12 weeks (Mon-Sun, current week included) and last 12 months, for the line and bar charts.
+// Rep filter applies to leads, estimates and wins; crew-days are company wide.
+export function trendsSection(snap, { rep, now }) {
+  const idx = buildIndex(snap);
+  const tz = idx.tz, today = localDate(now, tz);
+  const weeks = []; for (let i = 11; i >= 0; i--) weeks.push(addDays(mondayOf(today), -7 * i));
+  const months = []; { let [y, m] = today.split('-').map(Number); for (let i = 0; i < 12; i++) { months.unshift(`${y}-${String(m).padStart(2, '0')}`); if (--m === 0) { m = 12; y--; } } }
+  const weekOf = d => d && d >= weeks[0] && d <= today ? mondayOf(d) : null;
+  const monthOf = d => d && months.includes(d.slice(0, 7)) && d <= today ? d.slice(0, 7) : null;
+  const services = ['Demo', 'Labor', 'Containers'];
+  const W = Object.fromEntries(weeks.map(w => [w, { week: w, Demo: 0, Labor: 0, Containers: 0, leads: 0, resp: [], sent: 0, sentValue: 0, crewDays: 0 }]));
+  const Mo = Object.fromEntries(months.map(m => [m, { month: m, won: 0, lost: 0, wonValue: 0, completedValue: 0, sentValue: 0 }]));
+  for (const o of leadOpps(idx, rep)) {
+    const w = W[weekOf(localDate(o.createdAt, tz))]; if (!w) continue;
+    const svc = idx.serviceName(o.pipelineId); if (services.includes(svc)) w[svc]++;
+    w.leads++;
+    const r = firstResponse(idx, o); if (r) w.resp.push(r.minutes);
+  }
+  const jobOpps = idx.opps.filter(o => idx.jobPipes.has(o.pipelineId) && !idx.isLaborer(idx.contacts.get(o.contactId)) && idx.repMatch(o, rep));
+  for (const o of jobOpps) {
+    const sa = idx.sentAt(o);
+    if (sa) { const d = localDate(sa.at, tz), w = W[weekOf(d)], m = Mo[monthOf(d)]; if (w) { w.sent++; w.sentValue += Number(o.value) || 0; } if (m) m.sentValue += Number(o.value) || 0; }
+    if (idx.isWon(o) || idx.isLost(o)) { const m = Mo[monthOf(localDate(idx.outcomeDate(o), tz))]; if (m) { if (idx.isWon(o)) { m.won++; m.wonValue += Number(o.value) || 0; } else m.lost++; } }
+  }
+  const pipes = [idx.P.demo, idx.P.labor, idx.P.containers, idx.P.changeOrders].filter(Boolean);
+  for (const o of idx.opps) {
+    if (!pipes.includes(o.pipelineId) || o.status === 'lost' || o.status === 'abandoned' || !idx.jobCompletedStages.has(o.stageId) || !idx.repMatch(o, rep)) continue;
+    const m = Mo[monthOf(localDate(o.stageChangedAt || o.statusChangedAt || o.updatedAt, tz))]; if (m) m.completedValue += Number(o.value) || 0;
+  }
+  for (const x of jobDayMap(snap)) { const w = W[weekOf(x.date)]; if (w) w.crewDays += x.crew.length; }
+  return {
+    weekly: weeks.map(w => { const r = W[w]; return { ...r, resp: undefined, medianResponse: median(r.resp) }; }),
+    monthly: months.map(m => ({ ...Mo[m], winRate: ratio(Mo[m].won, Mo[m].won + Mo[m].lost) })),
+    services
+  };
+}
+
 // ---------- overview ----------
 export function overview(snap, opts) {
   const leads = leadsSection(snap, opts), est = estimatesSection(snap, opts), cont = containersSection(snap, opts), crews = crewsSection(snap, opts);
